@@ -1,30 +1,75 @@
 # FaceHandTrack
 
-Real-time **face tracking** and **hand gesture tracking** using only open-source models with published weights.
+Face tracking, hand gesture tracking and caregiver rules for a robot assistant, built only on
+open-source models with published weights. Everything runs on the device; nothing goes to a server.
 
-| Folder | What it is |
-|---|---|
-| [`FaceHandTrack/`](FaceHandTrack) | Current project, in four versions: [`mac_native/`](FaceHandTrack/mac_native) (Swift + Core ML app for Apple silicon Macs), [`ubuntu_native/`](FaceHandTrack/ubuntu_native) (Python + PyTorch, CUDA or CPU, for Ubuntu), [`onnx/`](FaceHandTrack/onnx) (Python + ONNX Runtime, portable reference for any OS or headless) and [`jetson/`](FaceHandTrack/jetson) (C++ + TensorRT for the Unitree G1 robot's Jetson Orin NX, offline, head camera). Reads the Intel RealSense D455f colour stream or any webcam. |
-| [`RealSense/`](RealSense) | Small Python checks for an Intel RealSense camera on the Mac: `test_camera.py` (is it found, USB speed, one depth reading) and `live_view.py` (colour + depth view); `setup.sh` installs them. |
-| [`FaceTrack_v1_iOS/`](FaceTrack_v1_iOS) | v1: iPhone app (Swift + Core ML). YuNet finds faces, EdgeTAM (Meta's on-device SAM 2) follows them with pixel masks and stable IDs. About 30 FPS on an iPhone 17. |
+It started as an iPhone face tracker, became a face + hand tracker on the Mac, Ubuntu and any
+computer, and now runs on a **Unitree G1 humanoid robot** (Jetson Orin NX, offline) as a caregiver
+assistant: it knows **whose hand is whose**, **who is talking to it**, when someone **asks for help**,
+and who **waved to call it**.
 
-## Models
+## The tools
+
+| Folder | What it is | Runs on | Start here |
+|---|---|---|---|
+| [`FaceHandTrack/mac_native`](FaceHandTrack/mac_native) | Mac app (Swift + Core ML), the version every feature is built and tested on first | Apple silicon Mac, macOS 15+ | double-click `Build and Run.command` |
+| [`FaceHandTrack/jetson`](FaceHandTrack/jetson) | Robot app (C++ + TensorRT), uses the head camera's depth | Unitree G1 (Jetson Orin NX, JetPack 5.1.1) | `./build.sh` then `./facehandtrack` |
+| [`FaceHandTrack/ubuntu_native`](FaceHandTrack/ubuntu_native) | Desktop app (Python + PyTorch, NVIDIA GPU or CPU) | Ubuntu 22.04 / 24.04 PC or laptop | `./setup.sh` then `./run.sh` |
+| [`FaceHandTrack/onnx`](FaceHandTrack/onnx) | Portable version (Python + ONNX Runtime); window, or headless with a browser stream and JSON output | macOS, Linux, Windows, robots | `./start.sh` |
+| [`FaceTrack_v1_iOS`](FaceTrack_v1_iOS) | First version: iPhone face tracker (YuNet + EdgeTAM masks) | iPhone 17, iOS 18+ | open the Xcode project |
+| [`RealSense`](RealSense) | Two small checks for an Intel RealSense camera | Mac | `./setup.sh` |
+
+Each folder has one `README.md` with its setup, controls and checks.
+
+## What it does
+
+| Feature | How | Mac | Robot | Ubuntu / ONNX |
+|---|---|:-:|:-:|:-:|
+| Find and follow faces, stable IDs | YuNet every frame + motion tracking; SFace fingerprints give a returning person their old ID | ✓ | ✓ | ✓ |
+| Saved names | a saved fingerprint shows as `#1 Vignesh` | ✓ | ✓ | ✓ |
+| Face outlines (optional) | EdgeTAM pixel masks | ✓ | ✓ | ✓ |
+| Hands: 21 points, Left/Right, 15 gestures | MediaPipe palm + hand landmarks, gesture rules | ✓ | ✓ | ✓ |
+| Whose hand is whose | reach, size, side, body pose (Mac, Ubuntu, ONNX) or **depth** (robot) | ✓ | ✓ | ✓ |
+| Who is talking to the robot | facing the camera + a gesture held 0.5 s | ✓ | ✓ | ✓ |
+| Help requests | Signal for Help given twice within 6 s, or both hands up 2 s | ✓ | ✓ | ✓ |
+| Waving to call the robot, where to turn | 3 side-to-side swings; turn angle from the camera's field of view | ✓ | ✓ | ✓ |
+
+Gestures: Open palm, Fist, Thumbs up, Thumbs down, Pointing up / down / left / right, Victory,
+Three, Rock, I love you, Call me, OK, Pinch.
+
+## Models (all open)
 
 | Model | Job | Licence |
 |---|---|---|
-| YuNet (OpenCV Zoo) | find faces | MIT |
-| EdgeTAM (Meta) | follow faces: masks + IDs | Apache-2.0 |
+| YuNet (OpenCV Zoo) | find faces + 5 face points | MIT |
+| SFace (OpenCV Zoo) | face fingerprints (returning faces, names) | Apache-2.0 |
 | MediaPipe palm detector (Google, via OpenCV Zoo) | find hands | Apache-2.0 |
 | MediaPipe hand landmarks (Google, via OpenCV Zoo) | 21 points per hand + Left/Right | Apache-2.0 |
-| SFace (OpenCV Zoo) | face fingerprints, so a returning face gets its old ID back (`jetson/`) | Apache-2.0 |
+| MediaPipe pose landmarker (Google, via OpenCV Zoo) | body pose, for whose hand (not on the robot, which uses depth) | Apache-2.0 |
+| EdgeTAM (Meta) | face outlines (optional) | Apache-2.0 |
 
-Gestures (15, rule-based on the 21 points): Open palm, Fist, Thumbs up/down, Pointing up/down/left/right, Victory, Three, Rock, I love you, Call me, OK, Pinch.
+Licence texts: [`FaceHandTrack/onnx/models/LICENSES`](FaceHandTrack/onnx/models/LICENSES).
 
-## Quick start
+## Results
 
-- **Mac:** `FaceHandTrack/mac_native/` → double-click `Build and Run.command` (or `Run with RealSense.command` for the RealSense colour camera).
-- **Ubuntu:** `cd FaceHandTrack/ubuntu_native && ./setup.sh && ./run.sh`
-- **Unitree G1 (Jetson):** see [`FaceHandTrack/jetson/README.md`](FaceHandTrack/jetson/README.md)
-- **Anywhere else:** `cd FaceHandTrack/onnx && ./start.sh` (first run sets up its environment)
+| Milestone | Result |
+|---|---|
+| iPhone face tracker (Oct 9) | 10 → 30 FPS, 76 → 23 ms per frame (iPhone 17) |
+| Mac app, faces + hands + all rules | 30 FPS (the camera's rate), about 7 ms per frame with two people |
+| Robot (TensorRT fp16) | 3 faces + their hands at 30 FPS from the head camera |
+| False help alarms | 12 in 7 minutes → none in the robot tests (the signal must be given twice) |
+| Whose hand, robot with depth | 83% of a second person's hand links right (was: often given to the nearer person); owner flips 3× fewer after the Nov 20 changes |
 
-Which version to use, camera notes and the shared design are in [`FaceHandTrack/README.md`](FaceHandTrack/README.md); each version's folder has its own `README.md`, and the design reasoning is in [`FaceHandTrack/onnx/DESIGN.md`](FaceHandTrack/onnx/DESIGN.md).
+## How one frame is processed
+
+```
+camera frame ─┬─ faces: YuNet → face tracks → SFace fingerprints (new / returning faces, names)
+              └─ hands: palm detector (new hands only) → 21 points → gesture rules
+                     ↓
+              body pose (Mac / Ubuntu / ONNX) or depth (robot) → whose hand is whose
+                     ↓
+              who is talking · help requests · waving and where to turn
+```
+
+Faces and hands run in parallel; a frame that arrives while the last one is still being
+processed is skipped, so the picture never lags.

@@ -1,120 +1,94 @@
-# FaceHandTrack: Ubuntu-native version (PyTorch, CUDA or CPU)
+# FaceHandTrack · Ubuntu app (Python + PyTorch)
 
-Face detection + tracking and hand gesture tracking from an Intel RealSense
-camera (colour stream) or the laptop webcam, on a native Ubuntu install (for
-example the Ubuntu side of a dual-boot Windows laptop). It shows its own window.
+The desktop version for an Ubuntu PC or laptop (for example the Ubuntu side of a dual-boot
+laptop). Same features and rules as the Mac app: faces with stable IDs and saved names, hands
+with 15 gestures, whose hand is whose (with body pose), who is talking to the camera, help
+requests and waving. Models run in PyTorch, on the NVIDIA GPU (CUDA) when there is one,
+otherwise on the CPU.
 
-Everything runs in **PyTorch**, the native deep-learning stack on Linux: on the
-NVIDIA GPU through CUDA when the laptop has one, otherwise on the CPU. Same
-models, same tracking rules and same gestures as the other two versions:
-
-| Job | Model | How it runs here |
-|---|---|---|
-| Find faces | YuNet (OpenCV Zoo, MIT) | published weights loaded into PyTorch |
-| Track faces (pixel masks, stable IDs) | EdgeTAM (Meta, Apache-2.0) | Meta's own PyTorch code + checkpoint |
-| Find hands | MediaPipe palm detector (Google, Apache-2.0) | published weights loaded into PyTorch |
-| 21 points per hand | MediaPipe hand landmarks (Google, Apache-2.0) | published weights loaded into PyTorch |
-| Gestures | hand-written rules on the 21 points | Python |
-
-How it differs from `../onnx`: no ONNX Runtime; EdgeTAM runs from its original
-checkpoint (not from exported graphs), the camera is read with Intel's RealSense
-SDK, and the window is a normal desktop window. On the same frames both give
-the same face tracks and hand landmarks (checked on the v1 test clips).
+What is left out here, and why: the robot's depth rules (a laptop has no depth camera, so body
+pose decides whose hand instead).
 
 ## Setup (once)
 
-Copy the whole `FaceHandTrack` folder to the Ubuntu laptop (USB stick, or
-`git clone` of the GitHub repo), then in a terminal:
+Needs Ubuntu 22.04 or 24.04 and the whole `FaceHandTrack` folder (this version reads the two
+bigger models, SFace and pose, from `../onnx/models`).
 
 ```bash
-cd FaceHandTrack/ubuntu_native
+git clone https://github.com/kinetrix/Track.git
+cd Track/FaceHandTrack/ubuntu_native
 ./setup.sh
 ```
 
-It asks for your password once (for `apt` and the camera rules) and then:
-1. installs `python3-venv`, `git`, `curl` if missing;
-2. creates a private Python environment in `.venv`;
-3. installs PyTorch: the CUDA build if an NVIDIA driver is working (`nvidia-smi`),
-   otherwise the smaller CPU-only build (`./setup.sh --cpu` forces CPU);
-4. installs OpenCV, ONNX loader, Intel's `pyrealsense2`, and EdgeTAM's few dependencies;
-5. downloads EdgeTAM's code and checkpoint into `third_party/EdgeTAM`;
-6. installs the RealSense udev rules (lets the app open the camera without `sudo`;
-   `./setup.sh --no-udev` skips this). Unplug and replug the camera afterwards.
+It asks for your password once, then installs a private Python environment (`.venv`), PyTorch
+(the CUDA build if an NVIDIA driver works, else the CPU build; `--cpu` forces CPU), OpenCV, Intel's
+RealSense SDK and the RealSense camera rules (`--no-udev` skips them; replug the camera after).
+The last lines say whether the GPU is used and which cameras are seen.
 
-The last lines say whether PyTorch can use the GPU and which RealSense cameras it sees.
-
-**NVIDIA GPU but "CUDA available: False"?** The NVIDIA driver is missing or too old:
-`sudo ubuntu-drivers install`, reboot, run `./setup.sh` again. On a dual-boot laptop
-with Secure Boot on, Ubuntu asks to enrol a key (MOK) during the driver install;
-without that the driver does not load.
+NVIDIA GPU but "CUDA available: False": `sudo ubuntu-drivers install`, reboot, run `./setup.sh`
+again (with Secure Boot on, accept the key enrolment during the driver install).
 
 ## Run
 
 ```bash
-./run.sh
+./run.sh                    # RealSense colour stream if plugged in, else the laptop webcam
+./run.sh --name Vignesh     # then press n while facing the camera to save your face as "Vignesh"
 ```
-
-With a RealSense plugged in (USB 3 port) it uses its colour stream; otherwise the
-laptop webcam (`/dev/video0`). The first launch takes a few seconds to load the models.
 
 | Key | Action |
 |---|---|
 | `q` | quit |
-| `m` | face masks on/off |
+| `a` | acknowledge help alerts |
+| `n` | save the face of the person talking (else the largest face) under `--name` |
 | `r` | reset all tracks |
-| `f` / `h` | faces / hands on/off |
-| `s` | save a screenshot |
+| `f` / `h` | faces / hands on or off |
+| `m` | face outlines on or off (`--tracker edgetam`) |
+| `s` | screenshot |
 
-The top-left shows processed FPS, camera FPS, milliseconds per stage, and the
-device (`cuda (NVIDIA ...)` or `cpu`). The terminal prints the same every 2 s plus
-track events ("face new #1", "hand drop #2").
+What you see: each person has a colour, their hands carry `#1 . Right: Thumbs up (1)` and a dashed
+line to their face (`?` = no one in view); the person talking gets a yellow frame; a help request
+shows a red banner until `a`; the cyan badge at the bottom says who the robot would turn to and
+how far. The terminal prints every event (`face back #1`, `hand #2 (Left) -> face #1`, `HELP REQUESTED`).
 
 Options:
 
 ```bash
-./run.sh --list-cameras           # what the laptop sees (V4L2 devices + RealSense serial numbers)
-./run.sh --camera realsense:1     # second RealSense camera (or realsense:<serial number>)
-./run.sh --camera 0               # /dev/video0 instead of the RealSense
-./run.sh --no-mirror              # camera facing away from you (e.g. on a robot)
-./run.sh --accel cpu              # force CPU
-./run.sh --video clip.mp4         # a video file or a folder of .jpg frames
-./run.sh --width 848 --height 480 # smaller camera mode
+./run.sh --list-cameras            # cameras this machine sees
+./run.sh --camera realsense:1      # second RealSense (or realsense:<serial>), or --camera 0 for /dev/video0
+./run.sh --no-mirror               # camera facing away from you (e.g. on a robot)
+./run.sh --tracker edgetam         # EdgeTAM face outlines instead of the fast tracker
+./run.sh --no-pose                 # skip the body pose model
+./run.sh --accel cpu               # force CPU
+./run.sh --video clip.mp4          # a video file or a folder of .jpg frames
 ```
 
-`--no-mirror` only changes the picture; Left/Right always name the person's real hand.
-
-**Camera notes.** The app uses Intel's SDK (`pyrealsense2`) for the RealSense and
-falls back to the camera's plain V4L2 webcam device if the SDK can't open it (for
-example without the udev rules). If neither works: check `./run.sh --list-cameras`,
-use a USB 3 port and cable, and replug the camera. Only the colour stream is used.
+Names are saved in `~/.config/facehandtrack/known_faces.json` (same file as the ONNX version).
 
 ## Checks
 
 ```bash
-.venv/bin/python tests/test_gestures.py       # 17/17 labelled hand photos
-.venv/bin/python tests/test_handedness.py     # Left/Right consistent with a mirrored view
+.venv/bin/python tests/test_rules.py        # 21 rule checks: whose hand, pose, talking, help, waving
+.venv/bin/python tests/test_gestures.py     # 17/17 labelled hand photos
+.venv/bin/python tests/test_handedness.py   # Left/Right right in a mirrored view (23/23)
 .venv/bin/python tests/test_engine.py --clip ../../FaceTrack_v1_iOS/conversion/eval/clip_selfie
 ```
 
-`test_engine.py` (any folder of `.jpg` frames with a face works as `--clip`) pastes a
-moving hand into the clip, checks the hand keeps one ID and the right gestures, writes
-`tests/engine_check.mp4`, and prints the engine time per frame on this machine.
+`test_engine.py` pastes a moving hand into a face clip and checks it keeps one ID and the right
+gestures. The hand photos in `tests/hand_images` are crops from the HaGRID repository
+(github.com/hukenovs/hagrid, CC BY-SA 4.0 variant), used only as test data.
 
-## Folder layout
+## Files
 
 ```
-facehand/            the engine (no camera / window code)
-  engine.py            Engine.process(frame, t) -> FrameResult
-  faces.py             YuNet detector, EdgeTAM streaming tracker (PyTorch), face track manager
-  hands.py             palm detector, hand landmarks, hand tracker
-  gestures.py          gesture rules + smoothing
-  edgetam_modules.py   EdgeTAM split into 4 streaming stages (wraps Meta's code)
-  weights.py           loads the published YuNet / MediaPipe weights as PyTorch modules
-  backend.py           CUDA / CPU choice and timing
-  types.py             result structures (Face, Hand, FrameResult; to_dict() for JSON)
-app/viewer.py        camera + window
-app/realsense.py     RealSense colour stream (pyrealsense2, or plain V4L2)
-models/              YuNet + MediaPipe weight files, engine_config.json, LICENSES/
-third_party/EdgeTAM/ EdgeTAM code + checkpoint (downloaded by setup.sh)
-tests/               gesture, handedness and end-to-end checks
+facehand/            the engine (no camera or window code); people, caregiver, pose, fast_faces,
+  engine.py            gestures and overlay are the same files as in ../onnx/facetrack
+  fast_faces.py        YuNet tracks + SFace fingerprints + saved names
+  hands.py             palm detector, hand landmarks, hand tracks      gestures.py   gesture rules
+  pose.py              body pose from a crop around each face          people.py     whose hand, who is talking
+  caregiver.py         help requests, waving, turn angle               overlay.py    drawing
+  faces.py, edgetam_modules.py   YuNet + EdgeTAM outlines (Meta's code, downloaded by setup.sh)
+  weights.py, backend.py         the published ONNX weights as PyTorch modules; CUDA / CPU choice
+app/viewer.py        camera + window          app/realsense.py   RealSense colour stream (SDK or V4L2)
+models/              YuNet + MediaPipe hand models, LICENSES/
+tests/               checks
 ```
