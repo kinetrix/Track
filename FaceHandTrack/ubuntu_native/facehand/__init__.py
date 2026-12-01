@@ -1,5 +1,5 @@
-"""FaceHandTrack, Ubuntu-native version: face detection + tracking and hand
-gesture tracking on open models, running in PyTorch (CUDA GPU or CPU)."""
+"""FaceHandTrack engine (PyTorch, CUDA or CPU): face detection + tracking, hand gesture tracking,
+and who is who (whose hand, who is talking to the camera, help requests, waving)."""
 from .engine import Engine
 from .faces import FacePolicy
 from .gestures import GESTURES

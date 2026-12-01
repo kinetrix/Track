@@ -29,12 +29,19 @@ class Face:
     id: int
     box: np.ndarray  # x1, y1, x2, y2
     visible: bool  # False while the face is hidden (track kept alive for re-appearance)
-    quality: float  # EdgeTAM's own mask-quality estimate (predicted IoU, 0..1)
-    mask: Optional[np.ndarray] = None  # (M, M) logits over the whole frame squashed to a square; > 0 = face
+    quality: float  # detector score (fast tracker) or EdgeTAM's mask-quality estimate (predicted IoU, 0..1)
+    mask: Optional[np.ndarray] = None  # (M, M) logits over the whole frame squashed to a square; > 0 = face (EdgeTAM)
+    landmarks: Optional[np.ndarray] = None  # (5, 2) YuNet points (eyes, nose, mouth corners) when seen this frame
+    name: str = ""  # saved name this face matches ("" = none)
+    facing: Optional[bool] = None  # turned to the camera (None: not known yet)
+    addressing: str = ""  # gesture this person is showing the camera ("" = none)
+    waving: bool = False  # just waved to call the robot
+    arms: Optional[np.ndarray] = None  # (6, 3) body pose: x, y, visibility of L shoulder, elbow, wrist, R ...
 
     def to_dict(self):
         return {"id": self.id, "box": [round(float(v), 1) for v in self.box], "visible": self.visible,
-                "quality": round(self.quality, 3)}
+                "quality": round(self.quality, 3), "name": self.name, "facing": self.facing,
+                "addressing": self.addressing, "waving": self.waving}
 
 
 @dataclass
@@ -47,12 +54,14 @@ class Hand:
     gesture: str = ""  # stable gesture label after smoothing ("" = none)
     fingers: int = 0  # number of extended fingers
     raw_gesture: str = ""  # this frame's label before smoothing
+    extended: List[bool] = field(default_factory=list)  # thumb, index, middle, ring, pinky
+    owner: Optional[int] = None  # id of the face (person) this hand belongs to (None = no one in view)
 
     def to_dict(self):
         return {"id": self.id, "handedness": self.handedness, "score": round(self.score, 3),
                 "box": [round(float(v), 1) for v in self.box],
                 "landmarks": [[round(float(v), 1) for v in p] for p in self.landmarks],
-                "gesture": self.gesture, "fingers": self.fingers}
+                "gesture": self.gesture, "fingers": int(self.fingers), "owner": self.owner}
 
 
 @dataclass
@@ -62,9 +71,14 @@ class FrameResult:
     faces: List[Face] = field(default_factory=list)
     hands: List[Hand] = field(default_factory=list)
     timings: Dict[str, float] = field(default_factory=dict)  # milliseconds per stage
-    events: List[str] = field(default_factory=list)  # track births/deaths this frame
+    events: List[str] = field(default_factory=list)  # track births/deaths, links, help, waves this frame
+    alerts: list = field(default_factory=list)  # unacknowledged help requests (caregiver.HelpAlert)
+    help_pending: bool = False  # one Signal for Help seen, waiting for the confirming second
+    attention: Optional[object] = None  # caregiver.AttentionTarget: who the robot should turn to, and how far
 
     def to_dict(self):
         return {"index": self.index, "time": self.time, "faces": [f.to_dict() for f in self.faces],
                 "hands": [h.to_dict() for h in self.hands],
-                "timings": {k: round(v, 2) for k, v in self.timings.items()}, "events": self.events}
+                "timings": {k: round(v, 2) for k, v in self.timings.items()}, "events": self.events,
+                "alerts": [a.to_dict() for a in self.alerts], "help_pending": self.help_pending,
+                "attention": self.attention.to_dict() if self.attention else None}

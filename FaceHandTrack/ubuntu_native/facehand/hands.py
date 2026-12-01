@@ -172,10 +172,14 @@ def palm_from_landmarks(lm: np.ndarray):
 class HandPolicy:
     max_hands: int = 2
     palm_interval: int = 5  # palm detector every N frames while hands are tracked (every frame when none)
-    min_presence: float = 0.6  # landmark model's hand-presence score to keep a hand
+    min_presence: float = 0.45  # landmark model's hand-presence score to keep a hand (0.6 before: moving
+    #                             hands dipped just under it and were lost and re-found constantly)
     min_presence_new: float = 0.8  # ... to start a new hand
     overlap_iou: float = 0.3  # a detected palm overlapping a tracked hand's palm this much is that hand
     duplicate_iou: float = 0.5  # two tracked hands overlapping this much -> drop the younger
+    revive_frames: int = 15  # a hand found again within this many frames where a hand was just lost keeps
+    #                          that hand's number (and with it its person and gesture)
+    revive_iou: float = 0.2  # ... if its box overlaps the lost hand's last box this much
 
 
 @dataclass
@@ -195,12 +199,13 @@ class HandTracker:
                  mirrored_input: bool = True):
         self.palm, self.lmk, self.pol = palm, lmk, pol
         self.mirrored = mirrored_input
-        self.tracks: List[_HandTrack] = []
-        self.next_id = 1
         self.timings = {}
+        self.reset()
 
     def reset(self):
         self.tracks, self.next_id = [], 1
+        self.lost = []  # [(track, frame index)] recently lost hands, to give their number back
+        self.look_now = False  # a hand was just lost: run the palm detector on the next frame
 
     def _t(self, key, t0):
         self.timings[key] = self.timings.get(key, 0.0) + (time.perf_counter() - t0) * 1000
@@ -216,14 +221,19 @@ class HandTracker:
             if r is None or r[3] < pol.min_presence:
                 events.append(f"hand drop #{t.id} lost (" + ("crop outside frame" if r is None else
                                                                   f"presence {r[3]:.2f}") + ")")
+                self.lost.append((t, frame_index))
+                self.look_now = True
                 continue
             t.landmarks, t.world, t.right_prob, t.presence = r
             t.age += 1
             alive.append(t)
         self.tracks = alive
+        self.lost = [(t, f) for t, f in self.lost if frame_index - f <= pol.revive_frames]
 
-        # 2) look for new hands
-        if len(self.tracks) < pol.max_hands and (not self.tracks or frame_index % pol.palm_interval == 0):
+        # 2) look for new hands (also right after a hand was lost, to pick it up again quickly)
+        look = not self.tracks or frame_index % pol.palm_interval == 0 or self.look_now
+        self.look_now = False
+        if len(self.tracks) < pol.max_hands and look:
             t0 = time.perf_counter()
             palms = self.palm(bgr)
             self._t("palm", t0)
@@ -237,10 +247,19 @@ class HandTracker:
                 self._t("landmarks", t0)
                 if r is None or r[3] < pol.min_presence_new:
                     continue
-                t = _HandTrack(self.next_id, *r)
-                self.next_id += 1
+                # the same hand found again where it was just lost keeps its number (Left/Right labels
+                # can flip, so overlap alone decides)
+                nb = hand_box(r[0])
+                back = max(self.lost, key=lambda tf: iou(nb, hand_box(tf[0].landmarks)), default=None)
+                if back is not None and iou(nb, hand_box(back[0].landmarks)) > pol.revive_iou:
+                    self.lost.remove(back)
+                    t = _HandTrack(back[0].id, *r, age=back[0].age)
+                    events.append(f"hand back #{t.id} (found again {frame_index - back[1]} frames after it was lost)")
+                else:
+                    t = _HandTrack(self.next_id, *r)
+                    self.next_id += 1
+                    events.append(f"hand new #{t.id}")
                 self.tracks.append(t)
-                events.append(f"hand new #{t.id}")
 
         # 3) two tracks on the same hand -> keep the older one
         keep = []

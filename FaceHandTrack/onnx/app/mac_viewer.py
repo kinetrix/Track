@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Desktop viewer: webcam -> Engine -> window with masks, boxes, hand skeletons
-and gesture labels. This is the only platform-specific part of v2 (camera +
-window), and it is deliberately thin: everything else lives in facetrack/.
+"""Desktop viewer: camera -> Engine -> window with faces, hands, gestures, who is who and help
+alerts. The only platform-specific part (camera + window), deliberately thin: everything else
+lives in facetrack/.
 
     python app/mac_viewer.py                 # RealSense if plugged in, else the Mac's camera
     python app/mac_viewer.py --accel cpu     # force CPU
     python app/mac_viewer.py --video clip.mp4
+    python app/mac_viewer.py --name Vignesh  # then press n to save your face under that name
 
-Keys:  q quit   m masks on/off   r reset tracks   c next camera   f faces on/off   h hands on/off   s save screenshot
+Keys:  q quit   m masks   r reset   c next camera   f faces   h hands   a acknowledge help alerts
+       n save the face of the person talking (else the largest) as --name   s screenshot
 
 Threads:
     camera thread   keeps only the newest frame (older frames are dropped, as in v1)
@@ -21,14 +23,14 @@ import threading
 import time
 
 import cv2
-import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from facetrack import HAND_CONNECTIONS, Engine  # noqa: E402
+from facetrack import Engine  # noqa: E402
+from facetrack.fast_faces import NAMES_FILE  # noqa: E402
+from facetrack.overlay import draw_result, label, status_lines  # noqa: E402
 
-COLORS = [(245, 135, 66), (120, 200, 80), (66, 170, 245), (200, 80, 200), (80, 200, 200), (200, 200, 80)]
-WINDOW = "FaceTrack v2"
+WINDOW = "FaceHandTrack"
 
 
 def list_mac_cameras():
@@ -238,49 +240,17 @@ class Worker(threading.Thread):
                 self.result = (frame, res)
 
 
-def _label(img, text, org, scale, color):
-    """Text on a dark box (an outline drawn with a thicker stroke does not line up
-    with the thin text in OpenCV 5's font renderer)."""
-    (w, h), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
-    x, y = org
-    cv2.rectangle(img, (x - 3, y - h - 4), (x + w + 3, y + base + 2), (0, 0, 0), -1)
-    cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
-
-
-def draw(frame, res, show_masks, fps, cam_fps, backends):
-    img = frame.copy()
-    H, W = img.shape[:2]
-    for f in res.faces:
-        c = COLORS[f.id % len(COLORS)]
-        if not f.visible:
-            continue
-        if show_masks and f.mask is not None:
-            m = cv2.resize(f.mask, (W, H), interpolation=cv2.INTER_LINEAR) > 0
-            img[m] = (0.55 * img[m] + 0.45 * np.array(c)).astype(np.uint8)
-        x1, y1, x2, y2 = f.box.astype(int)
-        cv2.rectangle(img, (x1, y1), (x2, y2), c, 2)
-        cv2.putText(img, f"face #{f.id}", (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, c, 2)
-    for h in res.hands:
-        c = COLORS[(h.id + 3) % len(COLORS)]
-        pts = h.landmarks[:, :2].astype(int)
-        for a, b in HAND_CONNECTIONS:
-            cv2.line(img, tuple(pts[a]), tuple(pts[b]), c, 2)
-        for p in pts:
-            cv2.circle(img, tuple(p), 3, (255, 255, 255), -1)
-        x1, y1 = int(h.box[0]), int(h.box[1])
-        label = f"{h.handedness} #{h.id}: {h.gesture or '-'} ({h.fingers})"
-        _label(img, label, (max(0, x1), max(22, y1 - 8)), 0.7, c)
-
-    t = res.timings
-    lines = [f"{fps:4.1f} FPS processed  (camera {cam_fps:4.1f})   faces {len(res.faces)}  hands {len(res.hands)}",
-             "ms  total {:.1f} | detect {:.1f} enc {:.1f} attn {:.1f} dec {:.1f} menc {:.1f} | palm {:.1f} landmarks {:.1f}"
-             .format(t.get("total", 0), t.get("detect", 0), t.get("enc", 0), t.get("attn", 0), t.get("dec", 0),
-                     t.get("menc", 0), t.get("palm", 0), t.get("landmarks", 0))]
-    backend_set = sorted(set(backends.values()))
-    lines.append("backend: " + ", ".join(backend_set) + "   keys: q quit  m masks  r reset  c camera  f faces  h hands")
+def draw(frame, res, show_masks, fps, cam_fps, backends, message=""):
+    img = draw_result(frame, res, show_masks)
+    lines = [f"{fps:4.1f} FPS processed  (camera {cam_fps:4.1f})   faces {sum(f.visible for f in res.faces)}  "
+             f"hands {len(res.hands)}"] + status_lines(res)
+    lines.append("backend: " + ", ".join(sorted(set(backends.values()))) +
+                 "   keys: q quit  m masks  r reset  c camera  f faces  h hands  a acknowledge  n save name")
+    if message:
+        lines.append(message)
     y = 22
     for ln in lines:
-        _label(img, ln, (10, y), 0.55, (255, 255, 255))
+        label(img, ln, (10, y), 0.55)
         y += 22
     return img
 
@@ -298,6 +268,11 @@ def main():
     ap.add_argument("--no-mirror", action="store_true", help="don't mirror the camera image")
     ap.add_argument("--no-faces", action="store_true")
     ap.add_argument("--no-hands", action="store_true")
+    ap.add_argument("--tracker", default="fast", choices=["fast", "edgetam"],
+                    help="fast: YuNet + SFace (default, up to 3 faces, IDs come back); edgetam: pixel masks")
+    ap.add_argument("--no-pose", action="store_true", help="don't run the body pose model (whose hand)")
+    ap.add_argument("--name", default="", help="name to save with the n key")
+    ap.add_argument("--names", default=NAMES_FILE, help="saved names file")
     ap.add_argument("--models", default=os.path.join(ROOT, "models"))
     ap.add_argument("--record", help="also save every processed camera frame (raw, as JPEG) into this folder")
     ap.add_argument("--record-max", type=int, default=300, help="stop recording after this many frames")
@@ -306,7 +281,8 @@ def main():
 
     print("Loading models (the first launch also measures the fastest backend per model)...")
     engine = Engine(args.models, accel=args.accel, faces=not args.no_faces, hands=not args.no_hands,
-                    mirrored_input=not args.no_mirror)
+                    mirrored_input=not args.no_mirror and not args.video, tracker=args.tracker,
+                    pose=not args.no_pose, names_file=args.names)
     print("backends:", engine.backends)
     cam = Camera(args.video if args.video else resolve_camera(str(args.camera)), args.width, args.height, args.fps,
                  mirror=not args.no_mirror and not args.video)
@@ -315,13 +291,13 @@ def main():
     worker.start()
 
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
-    show_masks, last_print = True, time.perf_counter()
+    show_masks, last_print, message = True, time.perf_counter(), ""
     while True:
         with worker.lock:
             r = worker.result
         if r is not None:
             frame, res = r
-            img = draw(frame, res, show_masks, worker.fps, cam.capture_fps, engine.backends)
+            img = draw(frame, res, show_masks, worker.fps, cam.capture_fps, engine.backends, message)
             cv2.imshow(WINDOW, img)
             if time.perf_counter() - last_print > 2.0:
                 t = res.timings
@@ -339,9 +315,14 @@ def main():
             cam.next_camera()
             worker.reset_requested = True
         elif key == ord("f"):
-            engine.enable_faces = not engine.enable_faces and hasattr(engine, "faces")
+            engine.enable_faces = not engine.enable_faces and hasattr(engine, "detector")
         elif key == ord("h"):
             engine.enable_hands = not engine.enable_hands and hasattr(engine, "hands")
+        elif key == ord("a"):
+            engine.acknowledge_alerts()
+        elif key == ord("n") and r is not None:
+            message = engine.save_face(args.name, r[1])
+            print("[names]", message)
         elif key == ord("s") and r is not None:
             name = time.strftime("facetrack_%Y%m%d_%H%M%S.jpg")
             cv2.imwrite(os.path.join(ROOT, name), img)

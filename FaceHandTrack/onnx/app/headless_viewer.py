@@ -4,9 +4,10 @@
 Input  (--source): an Intel RealSense camera on this Linux machine ("realsense"),
                    a network stream (e.g. the Mac camera via camera_server.py),
                    a video file, a folder of .jpg frames, or a local camera number.
-Output: the annotated picture as a web stream (open http://<host>:8090 in a browser),
-        optionally saved to a video file, plus timings and events in the terminal,
-        and optionally one JSON line per frame (--json) for other programs.
+Output: the annotated picture as a web stream (open http://<host>:8090 in a browser; its
+        button acknowledges help alerts), optionally saved to a video file, plus timings and
+        events in the terminal, and optionally one JSON line per frame (--json: faces, names,
+        hands, gestures, whose hand, who is talking, help alerts, attention) for other programs.
 
     # Linux PC / robot with a RealSense camera plugged in (colour stream):
     python app/headless_viewer.py --source realsense
@@ -34,6 +35,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "app"))
 from facetrack import Engine  # noqa: E402
+from facetrack.fast_faces import NAMES_FILE  # noqa: E402
 from mac_viewer import draw  # noqa: E402  (the same drawing as the Mac window)
 from mjpeg import MJPEGServer  # noqa: E402
 
@@ -102,12 +104,17 @@ def main():
     ap.add_argument("--mirror", action="store_true",
                     help="mirror the picture like a selfie view (use for a camera facing you; not for a robot camera)")
     ap.add_argument("--no-masks", action="store_true")
+    ap.add_argument("--tracker", default="fast", choices=["fast", "edgetam"],
+                    help="fast: YuNet + SFace (default, up to 3 faces, IDs come back); edgetam: pixel masks")
+    ap.add_argument("--no-pose", action="store_true", help="don't run the body pose model (whose hand)")
+    ap.add_argument("--names", default=NAMES_FILE, help="saved names file (made by the desktop viewer's n key)")
     ap.add_argument("--no-open", action="store_true", help="don't open the browser automatically")
     ap.add_argument("--models", default=os.path.join(ROOT, "models"))
     args = ap.parse_args()
 
     print("Loading models (the first launch also measures the fastest backend per model)...")
-    engine = Engine(args.models, accel=args.accel, mirrored_input=args.mirror)
+    engine = Engine(args.models, accel=args.accel, mirrored_input=args.mirror, tracker=args.tracker,
+                    pose=not args.no_pose, names_file=args.names)
     print("backends:", engine.backends)
 
     src = args.source
@@ -119,7 +126,7 @@ def main():
     else:
         frames = file_frames(src)
 
-    server = MJPEGServer(args.port) if args.port else None
+    server = MJPEGServer(args.port, on_ack=engine.acknowledge_alerts) if args.port else None
     if server:
         url = f"http://localhost:{args.port}"
         print(f"Watch it in a browser: {url}   (Ctrl+C to stop)")
@@ -155,8 +162,9 @@ def main():
             n += 1
             if now - last_print > 2.0:
                 t = res.timings
-                hands = ", ".join(f"{h.handedness} {h.gesture or '-'}" for h in res.hands) or "none"
-                print(f"[FaceTrack] {fps:4.1f} fps | faces {len(res.faces)} | hands: {hands} | " +
+                hands = ", ".join(("?" if h.owner is None else f"#{h.owner}") + f" {h.handedness} {h.gesture or '-'}"
+                                  for h in res.hands) or "none"
+                print(f"[FaceHandTrack] {fps:4.1f} fps | faces {len(res.faces)} | hands: {hands} | " +
                       " ".join(f"{k} {v:.1f}" for k, v in t.items()) + " ms")
                 last_print = now
             if args.max_frames and n >= args.max_frames:

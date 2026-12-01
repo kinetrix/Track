@@ -1,5 +1,6 @@
-"""FaceTrack v2 engine: face detection + tracking and hand gesture tracking on
-open models (ONNX), independent of any platform or user interface."""
+"""FaceHandTrack engine (ONNX): face detection + tracking, hand gesture tracking, and who is who
+(whose hand, who is talking to the camera, help requests, waving) on open models, independent of
+any platform or user interface."""
 from .engine import Engine
 from .faces import FacePolicy
 from .gestures import GESTURES

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Ubuntu desktop viewer: camera -> Engine (PyTorch) -> window with face masks,
-boxes, hand skeletons and gesture labels.
+"""Ubuntu desktop viewer: camera -> Engine (PyTorch) -> window with faces, hands, gestures,
+who is who and help alerts.
 
     ./run.sh                          # RealSense colour stream if plugged in, else the laptop webcam
     ./run.sh --camera realsense:1     # second RealSense (or realsense:<serial number>)
     ./run.sh --camera 0               # /dev/video0
     ./run.sh --video clip.mp4         # a video file (or a folder of .jpg frames)
     ./run.sh --list-cameras
+    ./run.sh --name Vignesh           # then press n to save your face under that name
 
-Keys:  q quit   m masks on/off   r reset tracks   f faces on/off   h hands on/off   s save screenshot
+Keys:  q quit   m masks   r reset   f faces   h hands   a acknowledge help alerts
+       n save the face of the person talking (else the largest) as --name   s screenshot
 
 Threads:
     camera thread   keeps only the newest frame (older frames are dropped)
@@ -23,16 +25,16 @@ import threading
 import time
 
 import cv2
-import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "app"))
-from facehand import HAND_CONNECTIONS, Engine  # noqa: E402
+from facehand import Engine  # noqa: E402
 from facehand.engine import DEFAULT_CKPT  # noqa: E402
+from facehand.fast_faces import NAMES_FILE  # noqa: E402
+from facehand.overlay import draw_result, label, status_lines  # noqa: E402
 import realsense  # noqa: E402
 
-COLORS = [(245, 135, 66), (120, 200, 80), (66, 170, 245), (200, 80, 200), (80, 200, 200), (200, 200, 80)]
 WINDOW = "FaceHandTrack (Ubuntu native)"
 
 
@@ -174,47 +176,19 @@ class Worker(threading.Thread):
 
 
 # --------------------------------------------------------------------------- #
-# Drawing (same look as the ONNX version)
+# Drawing (shared with the ONNX version: facehand/overlay.py)
 # --------------------------------------------------------------------------- #
-def _label(img, text, org, scale, color):
-    (w, h), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
-    x, y = org
-    cv2.rectangle(img, (x - 3, y - h - 4), (x + w + 3, y + base + 2), (0, 0, 0), -1)
-    cv2.putText(img, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 1, cv2.LINE_AA)
-
-
-def draw(frame, res, show_masks, fps, cam_fps, device_name):
-    img = frame.copy()
-    H, W = img.shape[:2]
-    for f in res.faces:
-        c = COLORS[f.id % len(COLORS)]
-        if not f.visible:
-            continue
-        if show_masks and f.mask is not None:
-            m = cv2.resize(f.mask, (W, H), interpolation=cv2.INTER_LINEAR) > 0
-            img[m] = (0.55 * img[m] + 0.45 * np.array(c)).astype(np.uint8)
-        x1, y1, x2, y2 = f.box.astype(int)
-        cv2.rectangle(img, (x1, y1), (x2, y2), c, 2)
-        cv2.putText(img, f"face #{f.id}", (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, c, 2)
-    for h in res.hands:
-        c = COLORS[(h.id + 3) % len(COLORS)]
-        pts = h.landmarks[:, :2].astype(int)
-        for a, b in HAND_CONNECTIONS:
-            cv2.line(img, tuple(pts[a]), tuple(pts[b]), c, 2)
-        for p in pts:
-            cv2.circle(img, tuple(p), 3, (255, 255, 255), -1)
-        x1, y1 = int(h.box[0]), int(h.box[1])
-        _label(img, f"{h.handedness} #{h.id}: {h.gesture or '-'} ({h.fingers})", (max(0, x1), max(22, y1 - 8)), 0.7, c)
-
-    t = res.timings
-    lines = [f"{fps:4.1f} FPS processed  (camera {cam_fps:4.1f})   faces {len(res.faces)}  hands {len(res.hands)}",
-             "ms  total {:.1f} | detect {:.1f} enc {:.1f} attn {:.1f} dec {:.1f} menc {:.1f} | palm {:.1f} landmarks {:.1f}"
-             .format(t.get("total", 0), t.get("detect", 0), t.get("enc", 0), t.get("attn", 0), t.get("dec", 0),
-                     t.get("menc", 0), t.get("palm", 0), t.get("landmarks", 0)),
-             f"PyTorch on {device_name}   keys: q quit  m masks  r reset  f faces  h hands  s screenshot"]
+def draw(frame, res, show_masks, fps, cam_fps, device_name, message=""):
+    img = draw_result(frame, res, show_masks)
+    lines = [f"{fps:4.1f} FPS processed  (camera {cam_fps:4.1f})   faces {sum(f.visible for f in res.faces)}  "
+             f"hands {len(res.hands)}"] + status_lines(res)
+    lines.append(f"PyTorch on {device_name}   keys: q quit  m masks  r reset  f faces  h hands  "
+                 "a acknowledge  n save name  s screenshot")
+    if message:
+        lines.append(message)
     y = 22
     for ln in lines:
-        _label(img, ln, (10, y), 0.55, (255, 255, 255))
+        label(img, ln, (10, y), 0.55)
         y += 22
     return img
 
@@ -234,8 +208,13 @@ def main():
                     help="don't mirror the picture (use for a camera that faces away from you, e.g. on a robot)")
     ap.add_argument("--no-faces", action="store_true")
     ap.add_argument("--no-hands", action="store_true")
+    ap.add_argument("--tracker", default="fast", choices=["fast", "edgetam"],
+                    help="fast: YuNet + SFace (default, up to 3 faces, IDs come back); edgetam: pixel masks")
+    ap.add_argument("--no-pose", action="store_true", help="don't run the body pose model (whose hand)")
+    ap.add_argument("--name", default="", help="name to save with the n key")
+    ap.add_argument("--names", default=NAMES_FILE, help="saved names file")
     ap.add_argument("--models", default=os.path.join(ROOT, "models"))
-    ap.add_argument("--checkpoint", default=DEFAULT_CKPT, help="EdgeTAM checkpoint (edgetam.pt)")
+    ap.add_argument("--checkpoint", default=DEFAULT_CKPT, help="EdgeTAM checkpoint (edgetam.pt, --tracker edgetam)")
     args = ap.parse_args()
     if args.list_cameras:
         list_cameras()
@@ -244,7 +223,8 @@ def main():
     mirror = not args.no_mirror and not args.video
     print("Loading models...")
     engine = Engine(args.models, args.checkpoint, accel=args.accel, faces=not args.no_faces,
-                    hands=not args.no_hands, mirrored_input=mirror)
+                    hands=not args.no_hands, mirrored_input=mirror, tracker=args.tracker,
+                    pose=not args.no_pose, names_file=args.names)
     if args.video:
         if os.path.isdir(args.video):
             cam = Camera(FolderCapture(args.video), False, True)
@@ -260,13 +240,13 @@ def main():
     worker.start()
 
     cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
-    show_masks, last_print, img = True, time.perf_counter(), None
+    show_masks, last_print, img, message = True, time.perf_counter(), None, ""
     while True:
         with worker.lock:
             r = worker.result
         if r is not None:
             frame, res = r
-            img = draw(frame, res, show_masks, worker.fps, cam.capture_fps, engine.device_name)
+            img = draw(frame, res, show_masks, worker.fps, cam.capture_fps, engine.device_name, message)
             cv2.imshow(WINDOW, img)
             if time.perf_counter() - last_print > 2.0:
                 print(f"[FaceHandTrack] {worker.fps:4.1f} fps | faces {len(res.faces)} hands {len(res.hands)} | " +
@@ -280,9 +260,14 @@ def main():
         elif key == ord("r"):
             worker.reset_requested = True
         elif key == ord("f"):
-            engine.enable_faces = not engine.enable_faces and hasattr(engine, "faces")
+            engine.enable_faces = not engine.enable_faces and hasattr(engine, "detector")
         elif key == ord("h"):
             engine.enable_hands = not engine.enable_hands and hasattr(engine, "hands")
+        elif key == ord("a"):
+            engine.acknowledge_alerts()
+        elif key == ord("n") and r is not None:
+            message = engine.save_face(args.name, r[1])
+            print("[names]", message)
         elif key == ord("s") and img is not None:
             name = time.strftime("facehand_%Y%m%d_%H%M%S.jpg")
             cv2.imwrite(os.path.join(ROOT, name), img)

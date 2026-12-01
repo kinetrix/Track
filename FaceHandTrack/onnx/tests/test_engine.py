@@ -46,7 +46,7 @@ def main():
     scale = 0.45 * min(H, W) / tiles[0].shape[0]
     tiles = [cv2.resize(t, None, fx=scale, fy=scale) for t in tiles]
 
-    eng = Engine(os.path.join(ROOT, "models"), accel="cpu", mirrored_input=False, verbose=False)
+    eng = Engine(os.path.join(ROOT, "models"), accel="cpu", mirrored_input=False, tracker="fast", verbose=False)
     vw = cv2.VideoWriter(args.out, cv2.VideoWriter_fourcc(*"mp4v"), 10, (W, H))
     n = len(files)
     hand_ids, labels, face_counts, totals = set(), [], [], []

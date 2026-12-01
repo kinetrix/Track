@@ -56,7 +56,7 @@ fi
 echo "== 4/6 other packages"
 .venv/bin/python -m pip install -r requirements.txt
 
-echo "== 5/6 EdgeTAM code + checkpoint (Meta, Apache-2.0)"
+echo "== 5/6 EdgeTAM code + checkpoint (Meta, Apache-2.0; only for --tracker edgetam, the pixel-mask tracker)"
 if [ ! -f third_party/EdgeTAM/checkpoints/edgetam.pt ]; then
   rm -rf third_party/EdgeTAM
   git clone --depth 1 https://github.com/facebookresearch/EdgeTAM.git third_party/EdgeTAM
@@ -77,6 +77,10 @@ import cv2, onnx2torch, torch
 print("PyTorch", torch.__version__, "| CUDA available:", torch.cuda.is_available(),
       "|", torch.cuda.get_device_name(0) if torch.cuda.is_available() else "running on the CPU")
 print("OpenCV", cv2.__version__)
+import os
+for m in ("face_recognition_sface_2021dec.onnx", "pose_estimation_mediapipe_2023mar.onnx"):  # shared with ../onnx
+    print(m, "found" if os.path.exists(os.path.join("models", m)) or os.path.exists(os.path.join("..", "onnx", "models", m))
+          else "MISSING: keep this folder inside the whole FaceHandTrack folder (it reads ../onnx/models)")
 try:
     import pyrealsense2 as rs
     devs = [d.get_info(rs.camera_info.name) + " (serial " + d.get_info(rs.camera_info.serial_number) + ")"
