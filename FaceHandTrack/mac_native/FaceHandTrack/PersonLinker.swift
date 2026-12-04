@@ -218,7 +218,7 @@ final class PersonLinker {
         for h in hands {
             guard let o = owner[h.id], let n = newOwner[h.id], n != o else { pending[h.id] = nil; continue }
             guard let fo = visible.first(where: { $0.id == o }), cost(h, fo) != nil else { pending[h.id] = nil; continue }
-            var pd = pending[h.id].flatMap { $0.face == n ? $0 : nil } ?? (n, 0)
+            var pd = pending[h.id].flatMap { $0.face == n ? $0 : nil } ?? (face: n, frames: 0)
             pd.frames += 1
             if pd.frames >= pol.switchFrames { pending[h.id] = nil; continue }
             pending[h.id] = pd
